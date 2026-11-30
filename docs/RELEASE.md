@@ -133,6 +133,17 @@ baseline for real and rolls it back, apply records every version. Then, still be
 - Still manual until the production mobile builds exist: Auth phone / SMS hook (`send-sms-whatsapp` needs
   `WAPILOT_*` and `SEND_SMS_HOOK_SECRET`), Site URL / redirect URLs, leaked-password protection, `legal` storage files.
 
+### Release log
+- **2026-11-30 — first production initialization.** Secrets set by `setup-secrets.mjs`. Stage: vendor `bbc5e35`,
+  super-admin `cf56886`, website `7b88426` (stage DB got `20261130120000`). Production DB: tags
+  `prod-db-apply-20261130-1` (6 migrations, CarZoneApp `0b57c68`), `prod-data-apply-20261130-1` (22 countries, 8 areas,
+  6 amenities, 4 categories, 68 permissions, 5 settings), `prod-config-apply-20261130-2` (Vault 6/6, `send-push`,
+  `share-wash`, `send-sms-whatsapp`; `FIREBASE_SERVICE_ACCOUNT` taken from the stage Vault and set on both production
+  portals). `main` = same commits: https://washup-partners.vercel.app, https://washup-admin-eg.vercel.app,
+  https://washup-egypt.vercel.app (all 200, production refs only). Open: first Super Admin (no auth user yet).
+- The stage Vercel projects keep their variables Sensitive (`vercel pull` shows `[SENSITIVE]`): the stage guard
+  reports them instead of failing; production variables are readable and fully checked.
+
 ## 4. Rollback
 
 - Web: Vercel → project → Deployments → previous deployment → **Instant Rollback** (or `vercel rollback`), then fix
