@@ -87,9 +87,20 @@ jobs:
           f=.vercel/.env.production.local
           val() { sed -nE "s/^$1=\"?([^\"]*)\"?\r?$/\1/p" "$f" | head -n1; }
           ds=$(val CARZEN_DATA_SOURCE); url=$(val SUPABASE_URL); db=$(val DATABASE_URL); demo=$(val NEXT_PUBLIC_SHOW_DEMO_LOGINS)
-          [ "$ds" = "supabase" ] || { echo "::error::CARZEN_DATA_SOURCE must be 'supabase' on the Vercel project (Production variables)."; exit 1; }
-          [[ "$url" == *"$WANT_REF"* ]] || { echo "::error::SUPABASE_URL is not the $TARGET project $WANT_REF (it must not be a Sensitive variable)."; exit 1; }
-          [[ "$url" != *"$OTHER_REF"* ]] || { echo "::error::SUPABASE_URL points at the other environment."; exit 1; }
+          # Sensitive variables come back empty from `vercel pull`: a readable value must be right, an unreadable one
+          # is reported (the stage projects predate this pipeline; production values are set readable by setup-secrets).
+          if [ -n "$ds" ]; then
+            [ "$ds" = "supabase" ] || { echo "::error::CARZEN_DATA_SOURCE must be 'supabase' on the Vercel project (Production variables)."; exit 1; }
+          else
+            echo "::notice::CARZEN_DATA_SOURCE is not readable (Sensitive or missing); the app refuses to serve its API without it."
+          fi
+          if [ -n "$url" ]; then
+            [[ "$url" == *"$WANT_REF"* && "$url" != *"$OTHER_REF"* ]] || { echo "::error::SUPABASE_URL is not the $TARGET project $WANT_REF."; exit 1; }
+          elif [ "$TARGET" = "production" ]; then
+            echo "::error::SUPABASE_URL must be readable on production (not Sensitive) so this guard can check it."; exit 1
+          else
+            echo "::notice::SUPABASE_URL is not readable (Sensitive)."
+          fi
           if [ -n "$db" ]; then
             [[ "$db" == *"$WANT_REF"* && "$db" != *"$OTHER_REF"* ]] || { echo "::error::DATABASE_URL is not the $TARGET project $WANT_REF."; exit 1; }
           else
