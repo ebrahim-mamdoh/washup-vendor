@@ -1,0 +1,124 @@
+# Release pipeline (docs/RELEASE.md). One branch per environment, nothing else deploys:
+#
+#   push `stage` → CI → stage database migrated (db-deploy.yml apply)          → Vercel project on the personal account
+#                                                                               (stage data: Supabase tbcmgdwzarfdgzzmmele)
+#   push `main`  → CI → production database must have every approved migration → Vercel project on team washup2
+#                       (db-deploy.yml check; apply happens before, by tag)       (production data: Supabase euvtntyurffaeetyifrz)
+#
+# Vercel's own Git builds of `main` / `stage` are off (vercel.json) so a commit never lands on the wrong account.
+# GitHub Environments `stage` / `production` hold, per environment:
+#   secret   VERCEL_TOKEN   (personal account token for stage; washup.eg@gmail.com token for production)
+#   secret   DB_URL         (session pooler URI of that environment's Supabase project)
+#   variable VERCEL_SCOPE   (Vercel team slug: personal team for stage, washup2 for production)
+#   variable VERCEL_PROJECT (Vercel project name)
+#   variable APP_HOST       (host checked after the deploy, e.g. washup-vendor.vercel.app)
+name: Deploy
+
+on:
+  push:
+    branches: [stage, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    if: github.ref_name == 'stage' || github.ref_name == 'main'
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+
+  database:
+    needs: ci
+    uses: ./.github/workflows/db-deploy.yml
+    with:
+      target: ${{ github.ref_name == 'main' && 'production' || 'stage' }}
+      mode: ${{ github.ref_name == 'main' && 'check' || 'apply' }}
+    secrets: inherit
+
+  vercel:
+    name: Vercel ${{ github.ref_name == 'main' && 'production' || 'stage' }}
+    needs: database
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment:
+      name: ${{ github.ref_name == 'main' && 'production' || 'stage' }}
+      url: https://${{ vars.APP_HOST }}
+    env:
+      TARGET: ${{ github.ref_name == 'main' && 'production' || 'stage' }}
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_SCOPE: ${{ vars.VERCEL_SCOPE }}
+      VERCEL_PROJECT: ${{ vars.VERCEL_PROJECT }}
+      APP_HOST: ${{ vars.APP_HOST }}
+      WANT_REF: ${{ github.ref_name == 'main' && 'euvtntyurffaeetyifrz' || 'tbcmgdwzarfdgzzmmele' }}
+      OTHER_REF: ${{ github.ref_name == 'main' && 'tbcmgdwzarfdgzzmmele' || 'euvtntyurffaeetyifrz' }}
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - name: Check the environment settings
+        run: |
+          missing=""
+          for v in VERCEL_TOKEN VERCEL_SCOPE VERCEL_PROJECT APP_HOST; do [ -n "${!v}" ] || missing="$missing $v"; done
+          [ -z "$missing" ] || { echo "::error::Missing in the GitHub Environment '$TARGET':$missing (docs/RELEASE.md §1.3)."; exit 1; }
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install the Vercel CLI
+        run: npm install --global vercel@latest --no-audit --no-fund && vercel --version
+
+      - name: Link the Vercel project
+        run: |
+          vercel link --yes --project "$VERCEL_PROJECT" --scope "$VERCEL_SCOPE" --token "$VERCEL_TOKEN"
+          vercel pull --yes --environment=production --scope "$VERCEL_SCOPE" --token "$VERCEL_TOKEN"
+
+      # Refuse before building when the Vercel project's variables point at the other environment.
+      - name: Check the project's variables point at ${{ env.TARGET }}
+        run: |
+          f=.vercel/.env.production.local
+          val() { sed -nE "s/^$1=\"?([^\"]*)\"?\r?$/\1/p" "$f" | head -n1; }
+          ds=$(val CARZEN_DATA_SOURCE); url=$(val SUPABASE_URL); db=$(val DATABASE_URL); demo=$(val NEXT_PUBLIC_SHOW_DEMO_LOGINS)
+          [ "$ds" = "supabase" ] || { echo "::error::CARZEN_DATA_SOURCE must be 'supabase' on the Vercel project (Production variables)."; exit 1; }
+          [[ "$url" == *"$WANT_REF"* ]] || { echo "::error::SUPABASE_URL is not the $TARGET project $WANT_REF (it must not be a Sensitive variable)."; exit 1; }
+          [[ "$url" != *"$OTHER_REF"* ]] || { echo "::error::SUPABASE_URL points at the other environment."; exit 1; }
+          if [ -n "$db" ]; then
+            [[ "$db" == *"$WANT_REF"* && "$db" != *"$OTHER_REF"* ]] || { echo "::error::DATABASE_URL is not the $TARGET project $WANT_REF."; exit 1; }
+          else
+            echo "::notice::DATABASE_URL is not readable (Sensitive); checked after the deploy through the CSP instead."
+          fi
+          if [ "$TARGET" = "production" ] && [ -n "$demo" ] && [ "$demo" != "0" ]; then
+            echo "::error::NEXT_PUBLIC_SHOW_DEMO_LOGINS must not be set on production."; exit 1
+          fi
+          echo "OK: variables point at $TARGET ($WANT_REF)"
+
+      - name: Build
+        run: vercel build --prod --scope "$VERCEL_SCOPE" --token "$VERCEL_TOKEN"
+
+      - name: Deploy
+        id: deploy
+        run: |
+          url=$(vercel deploy --prebuilt --prod --scope "$VERCEL_SCOPE" --token "$VERCEL_TOKEN")
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Deployment: $url"
+
+      - name: Verify https://${{ env.APP_HOST }} serves ${{ env.TARGET }}
+        run: |
+          sleep 10
+          headers=$(curl -sSI "https://$APP_HOST/login")
+          code=$(head -n1 <<<"$headers" | awk '{print $2}')
+          csp=$(grep -i '^content-security-policy' <<<"$headers" || true)
+          echo "HTTP $code"
+          [ "$code" = "200" ] || { echo "::error::https://$APP_HOST/login returned $code"; exit 1; }
+          grep -q "$WANT_REF" <<<"$csp" || { echo "::error::$APP_HOST CSP does not name $WANT_REF"; exit 1; }
+          if grep -q "$OTHER_REF" <<<"$csp"; then echo "::error::$APP_HOST points at the OTHER environment ($OTHER_REF)"; exit 1; fi
+          echo "### Vercel $TARGET" >> "$GITHUB_STEP_SUMMARY"
+          echo "https://$APP_HOST serves $GITHUB_SHA on Supabase $WANT_REF (${{ steps.deploy.outputs.url }})" >> "$GITHUB_STEP_SUMMARY"

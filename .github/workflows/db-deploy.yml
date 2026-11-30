@@ -1,0 +1,104 @@
+# Applies the schema migrations (files: abdallahalnagar188/CarZoneApp supabase/migrations, GAP-007) to the stage or
+# production Supabase project. The pipeline lives here because only this repo's owner can hold the database secrets.
+# Procedure: docs/RELEASE.md. Never migrate any other way (no dashboard DDL, no laptop `db push`).
+#
+#   stage      push to `stage` here → deploy.yml calls this with apply (schema repo branch `stage`, or vars.SCHEMA_STAGE_REF)
+#              or Actions → Database → Run workflow (target stage, plan/apply)
+#   production tag prod-db-plan-<YYYYMMDD>-<n>   guards + rolled-back replay; changes nothing
+#              tag prod-db-apply-<YYYYMMDD>-<n>  guards + apply (only the files in db/production/approved-migrations.sha256)
+#              push to `main` → deploy.yml calls this with check (refuses the web deploy while anything is pending)
+#
+# Secrets: GitHub Environment `stage` → DB_URL (session pooler URI of tbcmgdwzarfdgzzmmele),
+#          GitHub Environment `production` → DB_URL (session pooler URI of euvtntyurffaeetyifrz).
+name: Database
+
+on:
+  push:
+    tags: ["prod-db-plan-*", "prod-db-apply-*"]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Environment
+        type: choice
+        options: [stage, production]
+        default: stage
+      mode:
+        description: "plan = rolled-back replay, apply = migrate (stage only here; production applies only by tag), check = nothing pending"
+        type: choice
+        options: [plan, apply, check]
+        default: plan
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        required: true
+      mode:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  migrate:
+    name: ${{ inputs.mode || (contains(github.ref_name, '-apply-') && 'apply' || 'plan') }} ${{ inputs.target || 'production' }} database
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ inputs.target || 'production' }}
+    # One migration run per database at a time, never cancelled half-way.
+    concurrency:
+      group: database-${{ inputs.target || 'production' }}
+      cancel-in-progress: false
+    env:
+      DB_URL: ${{ secrets.DB_URL }}
+      TARGET: ${{ inputs.target || 'production' }}
+      MODE: ${{ inputs.mode || (contains(github.ref_name, '-apply-') && 'apply' || 'plan') }}
+    steps:
+      - name: Check the request
+        run: |
+          case "$TARGET:$MODE" in
+            stage:plan|stage:apply|stage:check|production:plan|production:check) ;;
+            production:apply)
+              if [ "$GITHUB_REF_TYPE" != "tag" ] || [[ "$GITHUB_REF_NAME" != prod-db-apply-* ]]; then
+                echo "::error::Production is migrated only by a prod-db-apply-* tag (docs/RELEASE.md)."; exit 1
+              fi ;;
+            *) echo "::error::Unknown target/mode $TARGET/$MODE"; exit 1 ;;
+          esac
+          [ -n "$DB_URL" ] || { echo "::error::Secret DB_URL is missing in the GitHub Environment '$TARGET' (docs/RELEASE.md §1)."; exit 1; }
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ebrahim-mamdoh/washup-vendor
+          ref: ${{ github.sha }}
+          path: pipeline
+          persist-credentials: false
+
+      - name: Pick the schema commit
+        id: schema
+        env:
+          STAGE_REF: ${{ vars.SCHEMA_STAGE_REF || 'stage' }}
+        run: |
+          if [ "$TARGET" = "production" ]; then
+            ref=$(sed -nE 's/^# source-commit: ([0-9a-f]{40})$/\1/p' pipeline/db/production/approved-migrations.sha256 2>/dev/null || true)
+            [ -n "$ref" ] || { echo "::error::db/production/approved-migrations.sha256 has no source-commit (node scripts/db/approve-production.mjs)."; exit 1; }
+          else
+            ref="$STAGE_REF"
+          fi
+          echo "Schema ref: $ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      # Public repository: no token needed.
+      - uses: actions/checkout@v4
+        with:
+          repository: abdallahalnagar188/CarZoneApp
+          ref: ${{ steps.schema.outputs.ref }}
+          path: schema
+          sparse-checkout: supabase
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run
+        run: bash pipeline/scripts/db/db-deploy.sh "$TARGET" "$MODE" "$GITHUB_WORKSPACE/schema"

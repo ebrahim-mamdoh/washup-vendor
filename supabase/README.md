@@ -7,7 +7,7 @@ verified baseline of the live schema (`20261127120000_baseline_production_schema
 
 What moved there (unchanged, history only): every file of this repo's old `supabase/migrations/` →
 `supabase/migrations_archive/panels/`; the pending `20261118120000_private_application_documents.sql` →
-`supabase/migrations/20261127130000_application_documents_bucket.sql` (not applied yet); the GAP-027 test
+`supabase/migrations/20261130120000_application_documents_bucket.sql` (not applied yet); the GAP-027 test
 `20261127110000_vendor_panel_tenant_role.test.sql` → `supabase/tests/`. `apply-migrations.mjs` was removed
 (use `supabase db push`, or the SQL editor + a `schema_migrations` row, as described there).
 

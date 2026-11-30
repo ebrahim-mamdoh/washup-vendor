@@ -1,11 +1,12 @@
 # PR gates (GAP-055): typecheck, lint and a production build on every pull request and on pushes to
-# main/ebrahim, plus the shared-code drift check against the Super Admin (GAP-054).
+# ebrahim (stage/main run it through deploy.yml), plus the shared-code drift check against the Super Admin (GAP-054).
 name: CI
 
 on:
   pull_request:
   push:
-    branches: [main, ebrahim]
+    branches: [ebrahim] # `stage` and `main` run this through deploy.yml before deploying
+  workflow_call:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
