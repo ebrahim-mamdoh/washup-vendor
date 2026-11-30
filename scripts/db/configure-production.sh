@@ -83,7 +83,7 @@ cp -r "$schema/supabase/functions" "$work/supabase/functions"
 printf 'project_id = "washup-production"\n' > "$work/supabase/config.toml"
 for f in "${functions[@]}"; do
   echo "::group::deploy $f"
-  supabase functions deploy "$f" --project-ref "$PROD_REF" --workdir "$work" --no-verify-jwt --use-api
+  supabase functions deploy "$f" --project-ref "$PROD_REF" --workdir "$work" --no-verify-jwt --use-api --yes
   echo "::endgroup::"
   summary "Deployed \`$f\`"
 done

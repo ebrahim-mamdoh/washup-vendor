@@ -53,4 +53,4 @@ for t in "${ORDER[@]}"; do
   fi
   summary "| $t | $src | $before | $after |"
 done
-[[ "$mode" == "plan" ]] && echo "Plan only: nothing was changed."
+if [[ "$mode" == "plan" ]]; then echo "Plan only: nothing was changed."; fi
