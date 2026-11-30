@@ -90,7 +90,7 @@ jobs:
           # Sensitive variables come back empty from `vercel pull`: a readable value must be right, an unreadable one
           # is reported (the stage projects predate this pipeline; production values are set readable by setup-secrets).
           if [ -n "$ds" ]; then
-            [ "$ds" = "supabase" ] || { echo "::error::CARZEN_DATA_SOURCE must be 'supabase' on the Vercel project (Production variables)."; exit 1; }
+            [ "$ds" = "supabase" ] || { echo "::error::CARZEN_DATA_SOURCE must be 'supabase' on the Vercel project (Production variables), it is '$(printf %q "$ds")'."; exit 1; }
           else
             echo "::notice::CARZEN_DATA_SOURCE is not readable (Sensitive or missing); the app refuses to serve its API without it."
           fi
