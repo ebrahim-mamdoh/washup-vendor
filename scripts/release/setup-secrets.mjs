@@ -188,12 +188,20 @@ async function main() {
     : v.includes(other) ? "names the other project"
     : v.includes("[YOUR-PASSWORD]") ? "replace [YOUR-PASSWORD] with the database password"
     : null;
+  // A password with # @ / ? : breaks the URI (everything after # is dropped): percent-encode it, keep %xx as is.
+  const encodePassword = (v) => {
+    const m = /^(postgres(?:ql)?:\/\/[^:/@]+:)(.*)@([^@]+)$/.exec(v.trim());
+    if (!m) return v.trim();
+    let pass = m[2];
+    try { pass = decodeURIComponent(pass); } catch { /* raw password containing % */ }
+    return `${m[1]}${encodeURIComponent(pass)}@${m[3]}`;
+  };
   // The local portal .env already holds the stage (old production) session-pooler URI.
   const local = localEnv(join(ROOT, ".env"), "DATABASE_URL");
   let stageDb = "";
-  if (local && !uri(STAGE_REF, PROD_REF)(local) && /^y?$/i.test(await askPlain(`3/7 vendor/.env has the stage database URI (${STAGE_REF}). Use it? [Y/n] `))) stageDb = local;
-  if (!stageDb) stageDb = await askValid(`3/7 STAGE database URI (Supabase ${STAGE_REF} → Connect → Session pooler): `, uri(STAGE_REF, PROD_REF));
-  const prodDb = await askValid(`4/7 PRODUCTION database URI (Supabase ${PROD_REF} → Connect → Session pooler): `, uri(PROD_REF, STAGE_REF));
+  if (local && !uri(STAGE_REF, PROD_REF)(local) && /^y?$/i.test(await askPlain(`3/7 vendor/.env has the stage database URI (${STAGE_REF}). Use it? [Y/n] `))) stageDb = encodePassword(local);
+  if (!stageDb) stageDb = encodePassword(await askValid(`3/7 STAGE database URI (Supabase ${STAGE_REF} → Connect → Session pooler): `, uri(STAGE_REF, PROD_REF)));
+  const prodDb = encodePassword(await askValid(`4/7 PRODUCTION database URI (Supabase ${PROD_REF} → Connect → Session pooler): `, uri(PROD_REF, STAGE_REF)));
   const prodPublishable = await askValid("5/7 PRODUCTION publishable key (Settings → API Keys, sb_publishable_…): ", (v) => (v.startsWith("sb_publishable_") ? null : "must start with sb_publishable_"));
   const prodSecret = await askValid("6/7 PRODUCTION secret key (Settings → API Keys, sb_secret_…): ", (v) => (v.startsWith("sb_secret_") ? null : "must start with sb_secret_"));
   const accessToken = await askValid("7/7 Supabase ACCESS TOKEN of washup.eg@gmail.com (Account → Access Tokens, sbp_…): ", (v) => (v.startsWith("sbp_") ? null : "must start with sbp_"));
