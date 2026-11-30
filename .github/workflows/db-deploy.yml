@@ -12,8 +12,8 @@
 #
 # Secrets: GitHub Environment `stage` → DB_URL (session pooler URI of tbcmgdwzarfdgzzmmele),
 #          GitHub Environment `production` → DB_URL (session pooler URI of euvtntyurffaeetyifrz), STAGE_DB_URL,
-#          SUPABASE_ACCESS_TOKEN, FIREBASE_SERVICE_ACCOUNT, PANEL_PUSH_SECRET, SEND_PUSH_SECRET
-#          (all set by scripts/release/setup-secrets.mjs).
+#          SUPABASE_ACCESS_TOKEN, PANEL_PUSH_SECRET, SEND_PUSH_SECRET, VERCEL_TOKEN (all set by
+#          scripts/release/setup-secrets.mjs); FIREBASE_SERVICE_ACCOUNT optional (else read from the stage Vault).
 name: Database
 
 on:
@@ -56,7 +56,9 @@ jobs:
     env:
       DB_URL: ${{ secrets.DB_URL }}
       # Only the reference-data / configuration jobs read these (production tags).
-      STAGE_DB_URL: ${{ startsWith(github.ref_name, 'prod-data-') && secrets.STAGE_DB_URL || '' }}
+      STAGE_DB_URL: ${{ (startsWith(github.ref_name, 'prod-data-') || startsWith(github.ref_name, 'prod-config-')) && secrets.STAGE_DB_URL || '' }}
+      VERCEL_TOKEN: ${{ startsWith(github.ref_name, 'prod-config-') && secrets.VERCEL_TOKEN || '' }}
+      VERCEL_SCOPE: ${{ vars.VERCEL_SCOPE }}
       SUPABASE_ACCESS_TOKEN: ${{ startsWith(github.ref_name, 'prod-config-') && secrets.SUPABASE_ACCESS_TOKEN || '' }}
       FIREBASE_SERVICE_ACCOUNT: ${{ startsWith(github.ref_name, 'prod-config-') && secrets.FIREBASE_SERVICE_ACCOUNT || '' }}
       PANEL_PUSH_SECRET: ${{ startsWith(github.ref_name, 'prod-config-') && secrets.PANEL_PUSH_SECRET || '' }}
