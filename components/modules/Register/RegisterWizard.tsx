@@ -39,6 +39,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { APPLICATION_STATUS } from "@/lib/constants/labels";
+import { BRANCH_PHOTO, compressImage, DOCUMENT_PHOTO } from "@/lib/image-compress";
 import { fetchApplication, submitApplication } from "@/lib/services/applications.service";
 import type { ApplicationService, SubmitApplicationPayload, WashApplication } from "@/types/applications";
 import type { WorkingDay } from "@/types/washes";
@@ -518,8 +519,16 @@ export default function RegisterWizard() {
       setUploadedDocs((prev) => [optimisticDoc, ...prev]);
 
       try {
+        // Shrink photos on this device first (PDFs pass through untouched): far smaller uploads and Storage.
+        const upload = await compressImage(file, category === "storefront" ? BRANCH_PHOTO : DOCUMENT_PHOTO);
+        if (upload !== file) {
+          setUploadedDocs((prev) =>
+            prev.map((d) => (d.id === tempId ? { ...d, size: upload.size, type: upload.type } : d))
+          );
+        }
+
         const uploadForm = new FormData();
-        uploadForm.append("file", file);
+        uploadForm.append("file", upload);
         uploadForm.append(
           "bucket",
           category === "storefront" ? "branch-photos" : "application-documents"

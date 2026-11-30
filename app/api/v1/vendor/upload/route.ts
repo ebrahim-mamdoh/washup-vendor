@@ -7,17 +7,20 @@ export const dynamic = "force-dynamic";
  * Public upload for the "join as a wash" wizard (no session exists yet).
  * It runs with the service-role key, so everything the caller controls is whitelisted:
  * - bucket: only the two buckets the wizard uses (never a caller-chosen one);
- * - file: PDF / JPEG / PNG / WebP only, checked by magic bytes, ≤ 10 MB;
+ * - file: PDF / JPEG / PNG / WebP only, checked by magic bytes; at most the bucket's own limit
+ *   (documents 10 MB, storefront photos 5 MB). The wizard shrinks photos in the browser first
+ *   (`lib/image-compress.ts`), so real photos arrive at a few hundred KB;
  * - rate: at most `MAX_UPLOADS` per client IP per `WINDOW_MS` (this server's memory).
  * KYC documents are never returned as a public URL; admins see them by name.
  */
+const MB = 1024 * 1024;
+// maxBytes mirrors storage.buckets.file_size_limit: a bigger file would only fail at Storage (502).
 const BUCKETS = {
-  "application-documents": { publicUrl: false },
-  "branch-photos": { publicUrl: true },
+  "application-documents": { publicUrl: false, maxBytes: 10 * MB },
+  "branch-photos": { publicUrl: true, maxBytes: 5 * MB },
 } as const;
 type Bucket = keyof typeof BUCKETS;
 
-const MAX_SIZE = 10 * 1024 * 1024;
 const WINDOW_MS = 10 * 60_000;
 const MAX_UPLOADS = 20;
 const THROTTLE_KEY = "__CARZEN_UPLOAD_THROTTLE__";
@@ -72,7 +75,8 @@ export async function POST(req: Request) {
     const bucket = requested as Bucket;
 
     if (file.size === 0) return fail("الملف فارغ", 400);
-    if (file.size > MAX_SIZE) return fail("حجم الملف يتجاوز الحد المسموح (10 ميجابايت)", 400);
+    const maxBytes = BUCKETS[bucket].maxBytes;
+    if (file.size > maxBytes) return fail(`حجم الملف يتجاوز الحد المسموح (${maxBytes / MB} ميجابايت)`, 400);
 
     const buffer = Buffer.from(await file.arrayBuffer());
     const kind = sniff(buffer.subarray(0, 12));
