@@ -27,14 +27,6 @@ function localEnv(file, key) {
   return line ? line.slice(key.length + 1).trim().replace(/^["']|["']$/g, "") : "";
 }
 
-async function askPlain(question) {
-  const { createInterface } = await import("node:readline/promises");
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  const answer = await rl.question(question);
-  rl.close();
-  return answer.trim();
-}
-
 const STAGE_REF = "tbcmgdwzarfdgzzmmele";
 const PROD_REF = "euvtntyurffaeetyifrz";
 const STAGE_TEAM = "ebrahim-mamdouh-s-projects";
@@ -57,29 +49,47 @@ const SITE_SKIP = new Set(["SITE_NOINDEX", "NEXT_PUBLIC_SITE_URL", "NEXT_PUBLIC_
 const done = [];
 const todo = [];
 
+// Hidden input: the prompt is written once, then one * per character (capped), never the value.
 function ask(question) {
   return new Promise((resolve) => {
     const { stdin, stdout } = process;
     stdout.write(question);
     let value = "";
+    let stars = 0;
     const raw = stdin.isTTY;
     if (raw) stdin.setRawMode(true);
     stdin.resume();
     stdin.setEncoding("utf8");
     const onData = (chunk) => {
-      for (const ch of chunk) {
+      const chars = [...chunk];
+      for (let i = 0; i < chars.length; i++) {
+        const ch = chars[i];
         if (ch === "\r" || ch === "\n") {
           stdin.removeListener("data", onData);
           if (raw) stdin.setRawMode(false);
           stdin.pause();
+          let rest = chars.slice(i + 1).join("");
+          if (ch === "\r" && rest.startsWith("\n")) rest = rest.slice(1);
+          if (rest) stdin.unshift(rest);
           stdout.write("\n");
           return resolve(value.trim());
         }
-        if (ch === "\u0003") process.exit(130);
-        if (ch === "\u007f" || ch === "\b") value = value.slice(0, -1);
-        else value += ch;
+        if (ch === "\u0003") {
+          if (raw) stdin.setRawMode(false);
+          stdout.write("\nCancelled.\n");
+          process.exitCode = 130;
+          stdin.removeListener("data", onData);
+          stdin.pause();
+          return resolve(null);
+        }
+        if (ch === "\u007f" || ch === "\b") {
+          value = value.slice(0, -1);
+          if (stars > value.length) { stdout.write("\b \b"); stars--; }
+        } else {
+          value += ch;
+          if (stars < 40) { stdout.write("*"); stars++; }
+        }
       }
-      stdout.write(`\r${question}${"*".repeat(Math.min(value.length, 40))}`);
     };
     stdin.on("data", onData);
   });
@@ -106,20 +116,30 @@ function openPage(url) {
   } catch { /* the URL is printed anyway */ }
 }
 
-async function askValid(question, check, url) {
+// One step: show what to click, open the page, take the value (clipboard on Enter), check it, verify it online.
+// A wrong value asks again; it never stops the script.
+async function step({ title, how = [], url, check = (v) => (v ? null : "nothing copied"), verify }) {
+  console.log(`\n=== ${title} ===`);
+  for (const line of how) console.log(`   ${line}`);
   if (url) {
-    console.log(`\n  → ${url}`);
+    console.log(`   page: ${url}`);
     openPage(url);
   }
   for (;;) {
-    let v = await ask(`${question}\n  (copy it, then press Enter — or paste it here) `);
+    let v = await ask("   Copy it, come back here and press Enter: ");
+    if (v === null) throw new Error("cancelled");
     if (!v) {
       v = readClipboard();
       if (v) clearClipboard();
     }
-    const problem = check(v);
+    let problem = check(v);
+    if (!problem && verify) {
+      process.stdout.write("   checking … ");
+      problem = await verify(v).catch((e) => e.message);
+      console.log(problem ? "no" : "ok");
+    }
     if (!problem) return v;
-    console.log(`  ✗ ${problem}`);
+    console.log(`   ✗ ${problem}. Try again.`);
   }
 }
 
@@ -142,7 +162,10 @@ async function teamId(token, slug) {
   const { status, json } = await vercel(token, "GET", `/v2/teams?limit=100`);
   if (status !== 200) throw new Error(`Vercel token rejected (${status}: ${json?.error?.message ?? ""})`);
   const team = (json.teams ?? []).find((t) => t.slug === slug);
-  if (!team) throw new Error(`this token cannot reach team "${slug}" (create it with that team in its scope)`);
+  if (!team) {
+    const seen = (json.teams ?? []).map((t) => t.slug).join(", ") || "none";
+    throw new Error(`this token belongs to another account (it reaches: ${seen}), not "${slug}"`);
+  }
   return team.id;
 }
 
@@ -191,36 +214,25 @@ async function main() {
     execFileSync("gh", ["auth", "status"], { stdio: "ignore" });
   } catch {
     console.error("GitHub CLI is not logged in: run `gh auth login` first.");
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
-  console.log("WASH UP — stage / production secrets. Each step opens its page in the browser: copy the value there,");
-  console.log("come back here and press Enter (the clipboard is read, then cleared). Nothing is printed.\n");
+  console.log("WASH UP — stage / production secrets.");
+  console.log("Each step opens a page in your browser. Click what it says, click Copy, come back here and press Enter.");
+  console.log("The value is read from the clipboard, checked, and the clipboard is cleared. Nothing is shown on screen.");
+  console.log("Steps 1-5 use the washup.eg@gmail.com account. Step 6 uses your personal Vercel account.");
 
-  let stageToken = "";
-  let stageTeam = "";
-  // A token already on this machine (VERCEL_TOKEN, or the Vercel CLI login) that reaches the personal team.
-  const cliAuth = [
-    join(process.env.APPDATA ?? "", "com.vercel.cli", "Data", "auth.json"),
-    join(process.env.HOME ?? process.env.USERPROFILE ?? "", ".local", "share", "com.vercel.cli", "auth.json"),
-  ].find((f) => f && existsSync(f));
-  let cliToken = "";
-  try { cliToken = cliAuth ? JSON.parse(readFileSync(cliAuth, "utf8")).token ?? "" : ""; } catch { /* ignore */ }
-  for (const [source, candidate] of [["VERCEL_TOKEN", process.env.VERCEL_TOKEN ?? ""], ["the Vercel CLI login", cliToken]]) {
-    if (stageToken || !candidate) continue;
-    const id = await teamId(candidate, STAGE_TEAM).catch(() => "");
-    if (id && /^y?$/i.test(await askPlain(`1/7 ${source} on this machine reaches ${STAGE_TEAM}. Use it? [Y/n] `))) {
-      stageToken = candidate;
-      stageTeam = id;
-      if (source !== "VERCEL_TOKEN") todo.push("Stage VERCEL_TOKEN is the Vercel CLI login of this machine: `vercel logout` revokes it — replace it with an account token before logging out.");
-    }
-  }
-  if (!stageToken) {
-    stageToken = await askValid(`1/7 Vercel token of your PERSONAL account (Create Token, scope ${STAGE_TEAM}):`, (v) => (v.length > 10 ? null : "empty"), "https://vercel.com/account/settings/tokens");
-    stageTeam = await teamId(stageToken, STAGE_TEAM).catch((e) => (console.error(`  ✗ ${e.message}`), process.exit(1)));
-  }
-  console.log("\n  For the next one, sign in to Vercel as washup.eg@gmail.com in the browser.");
-  const prodToken = await askValid(`2/7 Vercel token of washup.eg@gmail.com (Create Token, scope ${PROD_TEAM}):`, (v) => (v.length > 10 ? null : "empty"), "https://vercel.com/account/settings/tokens");
-  const prodTeam = await teamId(prodToken, PROD_TEAM).catch((e) => (console.error(`  ✗ ${e.message}`), process.exit(1)));
+  // --- 1. Vercel washup2 ---------------------------------------------------------------------------------------
+  let prodTeam = "";
+  const prodToken = await step({
+    title: "1/6  Vercel token — account washup.eg@gmail.com",
+    how: [
+      "Signed in to Vercel as washup.eg@gmail.com.",
+      "Create Token → name: github-production → Scope: the washup2 team → Expiration: 1 year → Create → Copy.",
+    ],
+    url: "https://vercel.com/account/settings/tokens",
+    verify: async (v) => { prodTeam = await teamId(v, PROD_TEAM); return null; },
+  });
   const uri = (ref, other) => (v) =>
     !/^postgres(ql)?:\/\//.test(v) ? "must start with postgresql://"
     : !v.includes(`postgres.${ref}`) ? `must be the Session pooler URI of ${ref} (user postgres.${ref})`
@@ -235,36 +247,100 @@ async function main() {
     try { pass = decodeURIComponent(pass); } catch { /* raw password containing % */ }
     return `${m[1]}${encodeURIComponent(pass)}@${m[3]}`;
   };
-  // The local portal .env already holds the stage (old production) session-pooler URI.
-  const local = localEnv(join(ROOT, ".env"), "DATABASE_URL");
-  let stageDb = "";
-  if (local && !uri(STAGE_REF, PROD_REF)(local) && /^y?$/i.test(await askPlain(`3/7 vendor/.env has the stage database URI (${STAGE_REF}). Use it? [Y/n] `))) stageDb = encodePassword(local);
-  if (!stageDb) stageDb = encodePassword(await askValid(`3/7 STAGE database URI (Supabase ${STAGE_REF} → Connect → Session pooler): `, uri(STAGE_REF, PROD_REF)));
-  // Production: the database password alone is enough (the session-pooler host of the project is fixed).
-  const PROD_POOLER = `@aws-1-eu-west-1.pooler.supabase.com:5432/postgres`;
-  const prodDbAnswer = await askValid(
-    `4/7 PRODUCTION database PASSWORD (Reset database password → copy the new one) or the full Session pooler URI:`,
-    (v) => (!v ? "empty" : /^postgres(ql)?:\/\//.test(v) ? uri(PROD_REF, STAGE_REF)(v) : null),
-    `https://supabase.com/dashboard/project/${PROD_REF}/database/settings`,
-  );
-  const prodDb = /^postgres(ql)?:\/\//.test(prodDbAnswer)
-    ? encodePassword(prodDbAnswer)
-    : `postgresql://postgres.${PROD_REF}:${encodeURIComponent(prodDbAnswer)}${PROD_POOLER}`;
-  process.stdout.write("  checking the production connection … ");
-  try {
+  const canConnect = async (url) => {
     const { default: postgres } = await import("postgres");
-    const sql = postgres(prodDb, { max: 1, connect_timeout: 20, prepare: false, onnotice: () => {} });
-    await sql`select 1`;
-    await sql.end();
-    console.log("ok");
-  } catch (e) {
-    console.log(`FAILED (${e?.code ?? "error"}): check the password, then run this script again.`);
-    process.exit(1);
-  }
+    const sql = postgres(url, { max: 1, connect_timeout: 20, prepare: false, onnotice: () => {} });
+    try {
+      await sql`select 1`;
+      return null;
+    } catch (e) {
+      return e?.code === "28P01" ? "wrong database password" : `cannot connect (${e?.code ?? e?.message ?? "error"})`;
+    } finally {
+      await sql.end({ timeout: 2 }).catch(() => {});
+    }
+  };
+
+  // --- 2. Production database password --------------------------------------------------------------------------
+  const PROD_POOLER = `@aws-1-eu-west-1.pooler.supabase.com:5432/postgres`;
+  const toProdDb = (v) => (/^postgres(ql)?:\/\//.test(v) ? encodePassword(v) : `postgresql://postgres.${PROD_REF}:${encodeURIComponent(v)}${PROD_POOLER}`);
+  const prodDbAnswer = await step({
+    title: "2/6  Supabase production — database password",
+    how: [
+      "Reset database password → Generate a password → Copy → Reset password.",
+      "(The old password was shared in chat, so a new one is needed.)",
+    ],
+    url: `https://supabase.com/dashboard/project/${PROD_REF}/database/settings`,
+    check: (v) => (!v ? "nothing copied" : /^postgres(ql)?:\/\//.test(v) ? uri(PROD_REF, STAGE_REF)(v) : null),
+    verify: (v) => canConnect(toProdDb(v)),
+  });
+  const prodDb = toProdDb(prodDbAnswer);
+
+  // --- 3-4. Production API keys ---------------------------------------------------------------------------------
+  const supabaseKeyWorks = async (key) => {
+    const res = await fetch(`https://${PROD_REF}.supabase.co/auth/v1/settings`, { headers: { apikey: key } });
+    return res.ok ? null : `Supabase rejected the key (${res.status})`;
+  };
   const keysPage = `https://supabase.com/dashboard/project/${PROD_REF}/settings/api-keys`;
-  const prodPublishable = await askValid("5/7 PRODUCTION publishable key (sb_publishable_…, copy button):", (v) => (v.startsWith("sb_publishable_") ? null : "must start with sb_publishable_"), keysPage);
-  const prodSecret = await askValid("6/7 PRODUCTION secret key (sb_secret_…: '+ New secret key', copy it, then delete the old one):", (v) => (v.startsWith("sb_secret_") ? null : "must start with sb_secret_"));
-  const accessToken = await askValid("7/7 Supabase ACCESS TOKEN of washup.eg@gmail.com (Generate new token, sbp_…):", (v) => (v.startsWith("sbp_") ? null : "must start with sbp_"), "https://supabase.com/dashboard/account/tokens");
+  const prodPublishable = await step({
+    title: "3/6  Supabase production — publishable key",
+    how: ["API Keys page → Publishable key → Copy (sb_publishable_…)."],
+    url: keysPage,
+    check: (v) => (v.startsWith("sb_publishable_") ? null : "that is not an sb_publishable_ key"),
+    verify: supabaseKeyWorks,
+  });
+  const prodSecret = await step({
+    title: "4/6  Supabase production — secret key",
+    how: [
+      "Same page → Secret keys → + New secret key → name: github → Create → Copy (sb_secret_…).",
+      "After this script finishes, delete the old secret key there (it was shared in chat).",
+    ],
+    check: (v) => (v.startsWith("sb_secret_") ? null : "that is not an sb_secret_ key"),
+    verify: supabaseKeyWorks,
+  });
+
+  // --- 5. Supabase access token ---------------------------------------------------------------------------------
+  const accessToken = await step({
+    title: "5/6  Supabase access token — account washup.eg@gmail.com",
+    how: ["Generate new token → name: github → Generate → Copy (sbp_…)."],
+    url: "https://supabase.com/dashboard/account/tokens",
+    check: (v) => (v.startsWith("sbp_") ? null : "that is not an sbp_ token"),
+    verify: async (v) => {
+      const res = await fetch("https://api.supabase.com/v1/projects", { headers: { Authorization: `Bearer ${v}` } });
+      if (!res.ok) return `Supabase rejected the token (${res.status})`;
+      const projects = await res.json();
+      return projects.some((p) => p.id === PROD_REF || p.ref === PROD_REF) ? null : "this token cannot see the production project";
+    },
+  });
+
+  // --- 6. Vercel personal (stage) -------------------------------------------------------------------------------
+  let stageToken = "";
+  let stageTeam = "";
+  if (process.env.VERCEL_TOKEN) {
+    const id = await teamId(process.env.VERCEL_TOKEN, STAGE_TEAM).catch(() => "");
+    if (id) { stageToken = process.env.VERCEL_TOKEN; stageTeam = id; console.log(`\n=== 6/6  Vercel personal: using VERCEL_TOKEN of this machine ===`); }
+  }
+  if (!stageToken) {
+    stageToken = await step({
+      title: "6/6  Vercel token — YOUR PERSONAL account (stage)",
+      how: [
+        "Switch Vercel to your personal account (log out of washup.eg, or use an incognito window).",
+        `Create Token → name: github-stage → Scope: Ebrahim Mamdouh's projects → Expiration: 1 year → Create → Copy.`,
+      ],
+      url: "https://vercel.com/account/settings/tokens",
+      verify: async (v) => { stageTeam = await teamId(v, STAGE_TEAM); return null; },
+    });
+  }
+
+  // Stage database: the portal's local .env already holds it (session pooler of the stage project).
+  let stageDb = encodePassword(localEnv(join(ROOT, ".env"), "DATABASE_URL"));
+  if (!stageDb || uri(STAGE_REF, PROD_REF)(stageDb) || (await canConnect(stageDb))) {
+    stageDb = encodePassword(await step({
+      title: "Extra — stage database URI",
+      how: [`Supabase ${STAGE_REF} → Connect → Session pooler → copy the URI with the password in it.`],
+      check: uri(STAGE_REF, PROD_REF),
+      verify: (v) => canConnect(encodePassword(v)),
+    }));
+  }
 
   const panelPushSecret = randomBytes(32).toString("hex");
   const sendPushSecret = randomBytes(32).toString("hex");
@@ -328,5 +404,5 @@ async function main() {
 
 main().catch((e) => {
   console.error(`\nStopped: ${e.message}`);
-  process.exit(1);
+  process.exitCode = 1;
 });
