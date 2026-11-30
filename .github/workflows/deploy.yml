@@ -85,7 +85,9 @@ jobs:
       - name: Check the project's variables point at ${{ env.TARGET }}
         run: |
           f=.vercel/.env.production.local
-          val() { sed -nE "s/^$1=\"?([^\"]*)\"?\r?$/\1/p" "$f" | head -n1; }
+          # Sensitive variables come back as "[SENSITIVE]": treated as unreadable.
+          val() { sed -nE "s/^$1=\"?([^\"]*)\"?\r?$/\1/p" "$f" | head -n1 | grep -v '^\[SENSITIVE\]$' || true; }
+          echo "Variables on $VERCEL_PROJECT (names): $(cut -d= -f1 "$f" | grep -v '^#' | sort | tr '\n' ' ')"
           ds=$(val CARZEN_DATA_SOURCE); url=$(val SUPABASE_URL); db=$(val DATABASE_URL); demo=$(val NEXT_PUBLIC_SHOW_DEMO_LOGINS)
           # Sensitive variables come back empty from `vercel pull`: a readable value must be right, an unreadable one
           # is reported (the stage projects predate this pipeline; production values are set readable by setup-secrets).
