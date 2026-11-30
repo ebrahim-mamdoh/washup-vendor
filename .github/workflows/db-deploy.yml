@@ -7,14 +7,18 @@
 #   production tag prod-db-plan-<YYYYMMDD>-<n>   guards + rolled-back replay; changes nothing
 #              tag prod-db-apply-<YYYYMMDD>-<n>  guards + apply (only the files in db/production/approved-migrations.sha256)
 #              push to `main` → deploy.yml calls this with check (refuses the web deploy while anything is pending)
+#              tag prod-data-plan|apply-<YYYYMMDD>-<n>    reference data stage → production (scripts/db/copy-reference-data.sh)
+#              tag prod-config-plan|apply-<YYYYMMDD>-<n>  Vault secrets + edge functions (scripts/db/configure-production.sh)
 #
 # Secrets: GitHub Environment `stage` → DB_URL (session pooler URI of tbcmgdwzarfdgzzmmele),
-#          GitHub Environment `production` → DB_URL (session pooler URI of euvtntyurffaeetyifrz).
+#          GitHub Environment `production` → DB_URL (session pooler URI of euvtntyurffaeetyifrz), STAGE_DB_URL,
+#          SUPABASE_ACCESS_TOKEN, FIREBASE_SERVICE_ACCOUNT, PANEL_PUSH_SECRET, SEND_PUSH_SECRET
+#          (all set by scripts/release/setup-secrets.mjs).
 name: Database
 
 on:
   push:
-    tags: ["prod-db-plan-*", "prod-db-apply-*"]
+    tags: ["prod-db-plan-*", "prod-db-apply-*", "prod-data-plan-*", "prod-data-apply-*", "prod-config-plan-*", "prod-config-apply-*"]
   workflow_dispatch:
     inputs:
       target:
@@ -41,7 +45,7 @@ permissions:
 
 jobs:
   migrate:
-    name: ${{ inputs.mode || (contains(github.ref_name, '-apply-') && 'apply' || 'plan') }} ${{ inputs.target || 'production' }} database
+    name: ${{ inputs.mode || (contains(github.ref_name, '-apply-') && 'apply' || 'plan') }} ${{ inputs.target || 'production' }} ${{ startsWith(github.ref_name, 'prod-data-') && 'reference data' || startsWith(github.ref_name, 'prod-config-') && 'configuration' || 'database' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: ${{ inputs.target || 'production' }}
@@ -51,6 +55,12 @@ jobs:
       cancel-in-progress: false
     env:
       DB_URL: ${{ secrets.DB_URL }}
+      # Only the reference-data / configuration jobs read these (production tags).
+      STAGE_DB_URL: ${{ startsWith(github.ref_name, 'prod-data-') && secrets.STAGE_DB_URL || '' }}
+      SUPABASE_ACCESS_TOKEN: ${{ startsWith(github.ref_name, 'prod-config-') && secrets.SUPABASE_ACCESS_TOKEN || '' }}
+      FIREBASE_SERVICE_ACCOUNT: ${{ startsWith(github.ref_name, 'prod-config-') && secrets.FIREBASE_SERVICE_ACCOUNT || '' }}
+      PANEL_PUSH_SECRET: ${{ startsWith(github.ref_name, 'prod-config-') && secrets.PANEL_PUSH_SECRET || '' }}
+      SEND_PUSH_SECRET: ${{ startsWith(github.ref_name, 'prod-config-') && secrets.SEND_PUSH_SECRET || '' }}
       TARGET: ${{ inputs.target || 'production' }}
       MODE: ${{ inputs.mode || (contains(github.ref_name, '-apply-') && 'apply' || 'plan') }}
     steps:
@@ -59,8 +69,8 @@ jobs:
           case "$TARGET:$MODE" in
             stage:plan|stage:apply|stage:check|production:plan|production:check) ;;
             production:apply)
-              if [ "$GITHUB_REF_TYPE" != "tag" ] || [[ "$GITHUB_REF_NAME" != prod-db-apply-* ]]; then
-                echo "::error::Production is migrated only by a prod-db-apply-* tag (docs/RELEASE.md)."; exit 1
+              if [ "$GITHUB_REF_TYPE" != "tag" ] || [[ "$GITHUB_REF_NAME" != prod-*-apply-* ]]; then
+                echo "::error::Production is changed only by a prod-*-apply-* tag (docs/RELEASE.md)."; exit 1
               fi ;;
             *) echo "::error::Unknown target/mode $TARGET/$MODE"; exit 1 ;;
           esac
@@ -100,5 +110,15 @@ jobs:
         with:
           node-version: 22
 
+      - uses: supabase/setup-cli@v1
+        if: startsWith(github.ref_name, 'prod-config-')
+        with:
+          version: latest
+
       - name: Run
-        run: bash pipeline/scripts/db/db-deploy.sh "$TARGET" "$MODE" "$GITHUB_WORKSPACE/schema"
+        run: |
+          case "$GITHUB_REF_NAME" in
+            prod-data-*)   bash pipeline/scripts/db/copy-reference-data.sh "$MODE" ;;
+            prod-config-*) bash pipeline/scripts/db/configure-production.sh "$MODE" "$GITHUB_WORKSPACE/schema" ;;
+            *)             bash pipeline/scripts/db/db-deploy.sh "$TARGET" "$MODE" "$GITHUB_WORKSPACE/schema" ;;
+          esac

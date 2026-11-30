@@ -43,6 +43,14 @@ Owner-only steps are marked **(owner)**: they need a password, a token or an acc
 handle. Paste tokens only into GitHub's or Vercel's own forms or `gh secret set` (it prompts; never on the command
 line, never in chat).
 
+**Done on 2026-11-30 by the assistant:** GitHub Environments `stage` / `production` with branch/tag policies and the
+variables below in all three repos; CarZoneApp branch `stage`. **One owner command does the rest of §1.2–1.3:**
+`node scripts/release/setup-secrets.mjs` (from washup-vendor). It asks for the two Vercel tokens, the two database
+URIs (offers the stage one from `vendor/.env`), the production publishable / secret keys and a Supabase access token
+of washup.eg@gmail.com, with hidden input; then it sets every GitHub secret, creates the three `washup2` projects
+(Next.js, functions in `dub1`), copies the stage variables to them with every database / Supabase / push value
+replaced, generates the two push secrets and sets `SITE_NOINDEX=1` on the stage website. It prints names only.
+
 ### 1.1 Supabase production `euvtntyurffaeetyifrz`
 1. **(owner)** Dashboard → Connect → **Session pooler** URI (port 5432, user `postgres.euvtntyurffaeetyifrz`).
    GitHub runners have no IPv6, so never the direct `db.<ref>` host.
@@ -77,7 +85,7 @@ Each repo: Settings → Environments → `stage` and `production`.
 | Environment | Deployment branches and tags | Secrets **(owner)** | Variables |
 |---|---|---|---|
 | `stage` | branch `stage` (vendor also: any branch, for Run workflow) | `VERCEL_TOKEN` (personal); vendor: `DB_URL` (stage session pooler) | `VERCEL_SCOPE` (personal team slug), `VERCEL_PROJECT` (existing project), `APP_HOST` |
-| `production` | branch `main`; vendor also tags `prod-db-*` | `VERCEL_TOKEN` (washup2); vendor: `DB_URL` (production session pooler) | `VERCEL_SCOPE=washup2`, `VERCEL_PROJECT`, `APP_HOST` |
+| `production` | branch `main`; vendor also tags `prod-*` | `VERCEL_TOKEN` (washup2); vendor: `DB_URL` (production session pooler) | `VERCEL_SCOPE=washup2`, `VERCEL_PROJECT`, `APP_HOST` |
 
 Recommended: `production` → Required reviewers → `ebrahim-mamdoh` (free for public repos): every production deploy
 and every `prod-db-*` run then waits for one click in GitHub.
@@ -112,7 +120,18 @@ Database only (no web change): Actions → Database → Run workflow → `stage`
 6. Smoke test production. Record what went out (commits, migration versions) in the handoff.
 
 First production initialization = steps 2–4 on an empty database: the guard checks it is empty, the plan replays the
-baseline for real and rolls it back, apply records every version. Then §1.1 point 3.
+baseline for real and rolls it back, apply records every version. Then, still before step 5:
+
+- Reference data: tags `prod-data-plan-<date>-<n>` then `prod-data-apply-<date>-<n>` copy countries, areas, amenities,
+  service categories, admin role permissions and platform settings from stage (only rows production does not have;
+  never business data).
+- Configuration: tags `prod-config-plan-…` / `prod-config-apply-…` create the Vault secrets (push URLs point at
+  `washup-partners` / `washup-admin-eg`) and deploy the edge functions `send-push`, `share-wash`, `send-sms-whatsapp`.
+- First Super Admin: **(owner)** Supabase production → Authentication → Add user → Create new user (e-mail +
+  password, auto-confirm). Then in the SQL editor:
+  `insert into public.admin_users (user_id, name, email, role) select id, 'WashUp Admin', email, 'super' from auth.users where email = '<that e-mail>';`
+- Still manual until the production mobile builds exist: Auth phone / SMS hook (`send-sms-whatsapp` needs
+  `WAPILOT_*` and `SEND_SMS_HOOK_SECRET`), Site URL / redirect URLs, leaked-password protection, `legal` storage files.
 
 ## 4. Rollback
 
