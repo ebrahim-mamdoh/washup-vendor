@@ -83,17 +83,19 @@ function toSession(body: SupabaseTokenBody): Session {
   return { token: body.access_token, refreshToken: body.refresh_token, expiresIn: body.expires_in ?? null, identity };
 }
 
-export async function signInWithPassword(
+type GrantResult = { session: Session | null; phoneDisabled: boolean };
+
+async function passwordGrant(
   credentials: { email: string } | { phone: string },
   password: string,
   localProfileId: string | null,
-): Promise<Session | null> {
+): Promise<GrantResult> {
   if (isLocalAuth()) {
-    if (!localProfileId || password !== (process.env.CARZEN_LOCAL_PASSWORD ?? "demo1234")) return null;
+    if (!localProfileId || password !== (process.env.CARZEN_LOCAL_PASSWORD ?? "demo1234")) return { session: null, phoneDisabled: false };
     const token = `local_${randomBytes(24).toString("hex")}`;
     cache().local.set(token, localProfileId);
     // Local sessions live as long as the process: the token is its own refresh token.
-    return { token, refreshToken: token, expiresIn: null, identity: { kind: "local", profileId: localProfileId } };
+    return { session: { token, refreshToken: token, expiresIn: null, identity: { kind: "local", profileId: localProfileId } }, phoneDisabled: false };
   }
 
   const { url, key } = supabaseEnv();
@@ -102,10 +104,44 @@ export async function signInWithPassword(
     headers: { apikey: key, "Content-Type": "application/json" },
     body: JSON.stringify({ ...credentials, password }),
   });
-  if (res.status === 400 || res.status === 401 || res.status === 422) return null;
+  if (res.status === 400 || res.status === 401 || res.status === 422) {
+    let phoneDisabled = false;
+    if (res.status === 422 && "phone" in credentials) {
+      // Supabase Auth answers 422 `phone_provider_disabled` ("Phone logins are disabled") when the
+      // project has the Phone provider switched off — not a wrong password.
+      const body = (await res.json().catch(() => null)) as { error_code?: string; msg?: string; message?: string } | null;
+      phoneDisabled = body?.error_code === "phone_provider_disabled" || /phone logins are disabled/i.test(body?.msg ?? body?.message ?? "");
+    }
+    return { session: null, phoneDisabled };
+  }
   if (res.status === 429) throw new MockApiError("محاولات كثيرة لتسجيل الدخول، حاول بعد قليل", 429);
   if (!res.ok) throw new Error(`Supabase Auth sign-in failed: ${res.status}`);
-  return toSession((await res.json()) as SupabaseTokenBody);
+  return { session: toSession((await res.json()) as SupabaseTokenBody), phoneDisabled: false };
+}
+
+export async function signInWithPassword(
+  credentials: { email: string } | { phone: string },
+  password: string,
+  localProfileId: string | null,
+): Promise<Session | null> {
+  return (await passwordGrant(credentials, password, localProfileId)).session;
+}
+
+/**
+ * Wash staff sign in with their phone. When the Supabase project has phone sign-in switched off,
+ * the same auth user is signed in through the e-mail on its account instead — same account, same
+ * password, so nothing is widened. Only that "provider disabled" answer falls back: a wrong
+ * password is never tried a second time.
+ */
+export async function signInStaffByPhone(
+  phone: string,
+  password: string,
+  staff: { id: string | null; userId: string | null } | null,
+): Promise<Session | null> {
+  const first = await passwordGrant({ phone }, password, staff?.id ?? null);
+  if (first.session || !first.phoneDisabled || !staff?.userId) return first.session;
+  const email = await adminUserEmail(staff.userId);
+  return email ? signInWithPassword({ email }, password, staff.id ?? null) : null;
 }
 
 /**
@@ -241,9 +277,14 @@ function assertNewPassword(password: string) {
   if (password.length < 8) throw new MockApiError("كلمة المرور الجديدة 8 أحرف على الأقل", 422, { newPassword: ["8 أحرف على الأقل"] });
 }
 
-export async function changePassword(accessToken: string, phoneE164: string, currentPassword: string, newPassword: string) {
+export async function changePassword(
+  accessToken: string,
+  staff: { phone: string; userId: string | null },
+  currentPassword: string,
+  newPassword: string,
+) {
   assertNewPassword(newPassword);
-  const check = await signInWithPassword({ phone: phoneE164 }, currentPassword, null);
+  const check = await signInStaffByPhone(staff.phone, currentPassword, { id: null, userId: staff.userId });
   // GAP-044: 422, not 401 — a 401 means "session ended" to the clients and signs the user out.
   if (!check) throw new MockApiError("كلمة المرور الحالية غير صحيحة", 422, { currentPassword: ["غير صحيحة"] });
   // The check above opened a session of its own; close it (GAP-065).

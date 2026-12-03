@@ -10,7 +10,7 @@ import {
   sendRecoveryEmail,
   sessionTokens,
   setPasswordWithAccessToken,
-  signInWithPassword,
+  signInStaffByPhone,
   signOut,
 } from "../auth";
 import { staffPhoneFor } from "../locale";
@@ -33,8 +33,9 @@ export const vendorAuthRoutes = [
       if (!phone || !password) {
         throw new MockApiError("رقم الموبايل وكلمة المرور مطلوبان", 422);
       }
-      const [profile] = await sql<{ id: string }[]>`select id from public.staff where phone = ${phone}`;
-      const session = await signInWithPassword({ phone }, password, profile?.id ?? null);
+      const [profile] = await sql<{ id: string; userId: string | null }[]>`
+        select id, user_id as "userId" from public.staff where phone = ${phone}`;
+      const session = await signInStaffByPhone(phone, password, profile ?? null);
       if (!session) throw new MockApiError("رقم الموبايل أو كلمة المرور غير صحيحة", 401);
 
       const [staff] = await sql<{ id: string; status: string; role: string; branch_id: string | null }[]>`
@@ -84,9 +85,10 @@ export const vendorAuthRoutes = [
     const newPassword = String(body.newPassword ?? "");
     if (!currentPassword || !newPassword) throw new MockApiError("كلمة المرور الحالية والجديدة مطلوبتان", 422);
     const sql = db();
-    const [row] = await sql<{ phone: string }[]>`select phone from public.staff where id = ${actor.staff.id}`;
+    const [row] = await sql<{ phone: string; userId: string | null }[]>`
+      select phone, user_id as "userId" from public.staff where id = ${actor.staff.id}`;
     if (!token || !row) throw new MockApiError("انتهت الجلسة، يرجى تسجيل الدخول مرة أخرى", 401);
-    await changePassword(token, row.phone, currentPassword, newPassword);
+    await changePassword(token, row, currentPassword, newPassword);
     return ok(null, "تم تغيير كلمة المرور");
   }),
 
